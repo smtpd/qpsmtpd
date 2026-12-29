@@ -192,6 +192,7 @@ sub init {
 sub send_query {
     my $self  = shift;
     my $name  = shift || return;
+    return 0 if grep { length > 63 } split /\./, $name;    # not a valid DNS name
     my $count = 0;
 
     $self->{socket_select} ||= new IO::Select or return;
