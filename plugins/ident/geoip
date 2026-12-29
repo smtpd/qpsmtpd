@@ -185,7 +185,9 @@ sub add_headers {
         my $note = lc "geoip_$h";
         next if ! $self->connection->notes($note);
         $txn->header->delete("X-GeoIP-$h");
-        $txn->header->add( "X-GeoIP-$h", $self->connection->notes($note), 0 );
+        my $value = $self->connection->notes($note);
+        utf8::encode($value);    # GeoIP2 returns decoded strings
+        $txn->header->add( "X-GeoIP-$h", $value, 0 );
     }
     return DECLINED;
 }
