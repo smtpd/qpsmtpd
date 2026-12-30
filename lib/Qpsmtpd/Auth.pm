@@ -42,6 +42,12 @@ sub SASL {
         return DECLINED;
     }
 
+    # RFC 4616 and SASLprep (RFC 4013 2.3) prohibit control characters
+    if (grep { defined && /[\x00-\x1F\x7F]/ } $user, $passClear) {
+        $session->respond(535, 'Authentication invalid');
+        return DENY;
+    }
+
     # try running the specific hooks first
     my ($rc, $msg) =
       $session->run_hooks("auth-$mechanism", $mechanism, $user, $passClear,

@@ -29,6 +29,15 @@ sub auth_vpopmaild {
         return DECLINED;
     }
 
+    my $login = "login $user $passClear\n";
+
+    # vpopmaild reads 1023 octets at a time, and runs the rest of a longer
+    # line as further commands
+    if ("$user$passClear" =~ /[\x00-\x1F\x7F]/ || $user =~ /\s/ || length $login > 1023) {
+        $self->log(LOGNOTICE, "fail, invalid characters or length");
+        return DECLINED;
+    }
+
     my $socket = $self->get_socket() or return DECLINED;
 
     $self->log(LOGDEBUG, "attempting $method");
@@ -43,8 +52,7 @@ sub auth_vpopmaild {
         return DECLINED;
     }
 
-    print $socket "login $user $passClear\n\r";  # send login details
-    $response = $self->get_response( $socket, "login $user $passClear\n\r" )
+    $response = $self->get_response( $socket, $login )
         or return DECLINED;
 
     close $socket;
@@ -100,8 +108,6 @@ sub get_socket {
       };
     return $socket;
 }
-
-__END__
 
 =head1 NAME
 
