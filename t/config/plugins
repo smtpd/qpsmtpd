@@ -72,6 +72,7 @@ arc
 # dmarc
 
 # content filters
+uribl
 
 # You can run the spamassassin plugin with options.  See perldoc
 # plugins/spamassassin for details.

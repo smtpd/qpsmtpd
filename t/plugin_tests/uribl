@@ -1,0 +1,38 @@
+#!perl -w
+
+use strict;
+use warnings;
+
+sub register_tests {
+    my $self = shift;
+    $self->register_test('test_send_query');
+}
+
+sub test_send_query {
+    my $self = shift;
+
+    local $self->{uribl_zones}   = {'uribl.example.com' => {}};
+    local $self->{resolver}      = bless {}, 'FakeUriblResolver';
+    local $self->{sockets}       = {};
+    local $self->{socket_idx}    = {};
+    local $self->{socket_select} = undef;
+
+    my $max = 'a' x 63;
+    is($self->send_query("$max.example.com"), 2, '63 character label is looked up');
+    is($self->send_query("a$max.example.com"), 0, '64 character label is skipped');
+    is($self->send_query('example.com'), 2, 'parent domain is looked up');
+}
+
+package FakeUriblResolver;
+
+use IO::Socket::INET;
+
+sub bgsend {
+    my ($self, $name) = @_;
+    die "label too long\n" if grep { length > 63 } split /\./, $name;
+    return IO::Socket::INET->new(Proto => 'udp', LocalAddr => '127.0.0.1');
+}
+
+sub errorstring { 'no error' }
+
+1;
