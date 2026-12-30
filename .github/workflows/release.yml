@@ -1,47 +1,50 @@
 name: Release
 
-# Run this after the release PR (version bump and changelog) is merged.
+# Releases the version in lib/Qpsmtpd.pm, if it has no tag yet. Merging a
+# release PR (version bump and changelog) triggers it.
 on:
+  push:
+    branches: [master]
+    paths: [lib/Qpsmtpd.pm]
   workflow_dispatch:
-    inputs:
-      version:
-        description: 'Release version, as in lib/Qpsmtpd.pm (e.g., 1.04)'
-        required: true
-        type: string
 
 permissions:
   contents: read
 
 concurrency: release
 
-env:
-  VERSION: ${{ inputs.version }}
-
 jobs:
   preflight:
+    if: github.repository == 'smtpd/qpsmtpd' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      untagged: ${{ steps.version.outputs.untagged }}
     steps:
-      - name: Validate branch and version format
-        run: |
-          if [ "$GITHUB_REF" != refs/heads/master ]; then
-            echo "::error::Releases are made from master, this is $GITHUB_REF"
-            exit 1
-          fi
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
-            echo "::error::Invalid version format '$VERSION'. Expected X.Y or X.Y.Z"
-            exit 1
-          fi
-
       - uses: actions/checkout@v6
 
-      - name: Check tag does not already exist
+      - name: Read version and look for its tag
+        id: version
         run: |
-          if [ -n "$(git ls-remote --tags origin "refs/tags/v$VERSION")" ]; then
-            echo "::error::Tag v$VERSION already exists"
+          VERSION=$(perl -ne "print \$1 if /^our \\\$VERSION = '([^']+)';/" lib/Qpsmtpd.pm)
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error file=lib/Qpsmtpd.pm::Invalid version '$VERSION'. Expected X.Y or X.Y.Z"
             exit 1
           fi
+          TAG=$(git ls-remote --tags origin "refs/tags/v$VERSION")
+          if [ -n "$TAG" ]; then
+            echo "::notice::v$VERSION is already tagged, nothing to release"
+            UNTAGGED=false
+          else
+            UNTAGGED=true
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "untagged=$UNTAGGED" >> "$GITHUB_OUTPUT"
 
       - name: Check the release PR updated every version
+        if: steps.version.outputs.untagged == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           status=0
           expect() {
@@ -50,7 +53,6 @@ jobs:
               status=1
             fi
           }
-          expect lib/Qpsmtpd.pm "\$VERSION = '$VERSION';"
           expect README.md "local_branch v$VERSION"
           expect CHANGELOG.md "## [$VERSION] - "
           expect CHANGELOG.md "...v$VERSION"
@@ -63,11 +65,14 @@ jobs:
 
   test:
     needs: preflight
+    if: needs.preflight.outputs.untagged == 'true'
     uses: ./.github/workflows/ci.yml
 
   build:
-    needs: test
+    needs: [preflight, test]
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -113,8 +118,10 @@ jobs:
           retention-days: 1
 
   publish:
-    needs: build
+    needs: [preflight, build]
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
     permissions:
       contents: write
     steps:
