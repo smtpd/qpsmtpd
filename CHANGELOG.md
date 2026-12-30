@@ -7,12 +7,44 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.04] - 2026-12-30
+
+### Added
+
+- arc: a plugin that verifies ARC chains (RFC 8617) and records the result
+  in Authentication-Results. Requires Mail::DKIM 1.20261105, #369
+- Qpsmtpd::Transaction::print\_message()
+
+### Changed
+
+- fcrdns records one iprev result per connection, follows the RFC 8601
+  result rules, and reports the address as `policy.iprev`, #366
+
+### Removed
+
+- META.yml, #370
+
+### Fixed
+
+- fcrdns: an IPv6 client always got `iprev=fail`, #366
+- dkim validates messages from immune hosts, so dmarc has their DKIM
+  results, #367
+- ident/geoip: header values are encoded as UTF-8. A city name with wide
+  characters made spamd refuse the message, #372
+- uribl: a name with a label over 63 characters aborted the check of every
+  link in the message, #373
+- uribl skips queries longer than 255 octets, #374
+
 ### Security
 
+- Every incoming Authentication-Results header that claims our authserv-id
+  is renamed. A forged one could pass as ours, #368
 - SMTP AUTH: reject control characters in the username and password, per
-  RFC 4616 and RFC 4013
-- auth\_vpopmaild: reject whitespace in the username and a login line longer
-  than vpopmaild reads, and send the login once
+  RFC 4616 and RFC 4013, #375
+- auth\_vpopmaild: an authenticated user could inject vpopmaild commands
+  through the SMTP AUTH credentials (GHSA-v8wq-hhxg-73px). Reject whitespace
+  in the username and a login line longer than vpopmaild reads, and send the
+  login once, #375
 
 ## [1.03] - 2026-10-22
 
@@ -1228,7 +1260,8 @@ The last releases on the old v0.0x branch.
 - Security: support and enable taint checking (thanks to Devin Carraway
   <qpsmtpd@devin.com>)
 
-[Unreleased]: https://github.com/smtpd/qpsmtpd/compare/v1.03...HEAD
+[Unreleased]: https://github.com/smtpd/qpsmtpd/compare/v1.04...HEAD
+[1.04]: https://github.com/smtpd/qpsmtpd/compare/v1.03...v1.04
 [1.03]: https://github.com/smtpd/qpsmtpd/compare/v1.02...v1.03
 [1.02]: https://github.com/smtpd/qpsmtpd/compare/v1.01...v1.02
 [1.01]: https://github.com/smtpd/qpsmtpd/compare/v1.00...v1.01
