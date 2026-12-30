@@ -1,0 +1,140 @@
+name: Release
+
+# Releases the version in lib/Qpsmtpd.pm, if it has no tag yet. Merging a
+# release PR (version bump and changelog) triggers it.
+on:
+  push:
+    branches: [master]
+    paths: [lib/Qpsmtpd.pm]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  preflight:
+    if: github.repository == 'smtpd/qpsmtpd' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      untagged: ${{ steps.version.outputs.untagged }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Read version and look for its tag
+        id: version
+        run: |
+          VERSION=$(perl -ne "print \$1 if /^our \\\$VERSION = '([^']+)';/" lib/Qpsmtpd.pm)
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error file=lib/Qpsmtpd.pm::Invalid version '$VERSION'. Expected X.Y or X.Y.Z"
+            exit 1
+          fi
+          TAG=$(git ls-remote --tags origin "refs/tags/v$VERSION")
+          if [ -n "$TAG" ]; then
+            echo "::notice::v$VERSION is already tagged, nothing to release"
+            UNTAGGED=false
+          else
+            UNTAGGED=true
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "untagged=$UNTAGGED" >> "$GITHUB_OUTPUT"
+
+      - name: Check the release PR updated every version
+        if: steps.version.outputs.untagged == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          status=0
+          expect() {
+            if ! grep -qF -- "$2" "$1"; then
+              echo "::error file=$1::$1 does not contain '$2'"
+              status=1
+            fi
+          }
+          expect README.md "local_branch v$VERSION"
+          expect CHANGELOG.md "## [$VERSION] - "
+          expect CHANGELOG.md "...v$VERSION"
+          expect packaging/rpm/qpsmtpd.spec.in "> $VERSION-"
+          if [ "$(cat packaging/rpm/VERSION)" != "$VERSION" ]; then
+            echo "::error file=packaging/rpm/VERSION::packaging/rpm/VERSION is not $VERSION"
+            status=1
+          fi
+          exit $status
+
+  test:
+    needs: preflight
+    if: needs.preflight.outputs.untagged == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: [preflight, test]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: shogo82148/actions-setup-perl@5ea674d4659deeadfc66a192e90a239404c012f2 # v1.44.6
+        with:
+          perl-version: '5.38'
+
+      - run: cpanm --installdeps -n .
+
+      - name: Check MANIFEST
+        run: |
+          perl Makefile.PL
+          perl -MExtUtils::Manifest=fullcheck -e '
+            my ($missing, $extra) = fullcheck();
+            exit(@$missing || @$extra ? 1 : 0)'
+
+      - name: Test and build the distribution
+        run: |
+          make disttest
+          make dist
+
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          awk -v heading="## [$VERSION] - " '
+            /^(## )?\[/       { found = 0 }
+            found             { print }
+            index($0, heading) == 1 { found = 1 }
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"
+
+      - name: Collect release files
+        run: |
+          mkdir release
+          mv "qpsmtpd-$VERSION.tar.gz" "$RUNNER_TEMP/notes.md" release/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [preflight, build]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+
+      - name: Tag and create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "v$VERSION" "qpsmtpd-$VERSION.tar.gz" \
+            --target "$GITHUB_SHA" \
+            --title "$VERSION" \
+            --notes-file notes.md

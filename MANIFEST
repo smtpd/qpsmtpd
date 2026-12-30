@@ -63,7 +63,6 @@ log/watch
 Makefile.PL
 MANIFEST			This list of files
 MANIFEST.SKIP
-META.yml			Module meta-data (added by MakeMaker)
 plugins/arc
 plugins/auth/auth_checkpassword
 plugins/auth/auth_cvm_unix_local
@@ -178,6 +177,7 @@ t/plugin_tests/badmailfromto
 t/plugin_tests/badrcptto
 t/plugin_tests/content_log
 t/plugin_tests/count_unrecognized_commands
+t/plugin_tests/dkim
 t/plugin_tests/dmarc
 t/plugin_tests/dnsbl
 t/plugin_tests/earlytalker
