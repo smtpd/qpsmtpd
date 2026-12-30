@@ -1,0 +1,133 @@
+name: Release
+
+# Run this after the release PR (version bump and changelog) is merged.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version, as in lib/Qpsmtpd.pm (e.g., 1.04)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency: release
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate branch and version format
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/master ]; then
+            echo "::error::Releases are made from master, this is $GITHUB_REF"
+            exit 1
+          fi
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::Invalid version format '$VERSION'. Expected X.Y or X.Y.Z"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v6
+
+      - name: Check tag does not already exist
+        run: |
+          if [ -n "$(git ls-remote --tags origin "refs/tags/v$VERSION")" ]; then
+            echo "::error::Tag v$VERSION already exists"
+            exit 1
+          fi
+
+      - name: Check the release PR updated every version
+        run: |
+          status=0
+          expect() {
+            if ! grep -qF -- "$2" "$1"; then
+              echo "::error file=$1::$1 does not contain '$2'"
+              status=1
+            fi
+          }
+          expect lib/Qpsmtpd.pm "\$VERSION = '$VERSION';"
+          expect README.md "local_branch v$VERSION"
+          expect CHANGELOG.md "## [$VERSION] - "
+          expect CHANGELOG.md "...v$VERSION"
+          expect packaging/rpm/qpsmtpd.spec.in "> $VERSION-"
+          if [ "$(cat packaging/rpm/VERSION)" != "$VERSION" ]; then
+            echo "::error file=packaging/rpm/VERSION::packaging/rpm/VERSION is not $VERSION"
+            status=1
+          fi
+          exit $status
+
+  test:
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: shogo82148/actions-setup-perl@5ea674d4659deeadfc66a192e90a239404c012f2 # v1.44.6
+        with:
+          perl-version: '5.38'
+
+      - run: cpanm --installdeps -n .
+
+      - name: Check MANIFEST
+        run: |
+          perl Makefile.PL
+          perl -MExtUtils::Manifest=fullcheck -e '
+            my ($missing, $extra) = fullcheck();
+            exit(@$missing || @$extra ? 1 : 0)'
+
+      - name: Test and build the distribution
+        run: |
+          make disttest
+          make dist
+
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          awk -v heading="## [$VERSION] - " '
+            /^(## )?\[/       { found = 0 }
+            found             { print }
+            index($0, heading) == 1 { found = 1 }
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"
+
+      - name: Collect release files
+        run: |
+          mkdir release
+          mv "qpsmtpd-$VERSION.tar.gz" "$RUNNER_TEMP/notes.md" release/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+
+      - name: Tag and create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "v$VERSION" "qpsmtpd-$VERSION.tar.gz" \
+            --target "$GITHUB_SHA" \
+            --title "$VERSION" \
+            --notes-file notes.md
