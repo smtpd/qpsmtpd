@@ -7,6 +7,13 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- SMTP AUTH: reject control characters in the username and password, per
+  RFC 4616 and RFC 4013
+- auth\_vpopmaild: reject whitespace in the username and a login line longer
+  than vpopmaild reads, and send the login once
+
 ## [1.03] - 2026-10-22
 
 ### Added

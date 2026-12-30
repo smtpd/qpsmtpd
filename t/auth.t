@@ -53,6 +53,27 @@ if ($ENV{QPSMTPD_DEVELOPER} && is_interactive()) {
     is( return_code($r), 'OK', 'SASL, plain' );
 }
 
+# control characters in credentials
+{
+    my @seen;
+    no warnings 'redefine';
+    local *Test::Qpsmtpd::run_hooks = sub { push @seen, $_[1]; return OK };
+
+    for my $c ("\n", "\r", "\t", "\x7f") {
+        my $name = sprintf '0x%02x', ord $c;
+        is( sasl_plain("$user${c}x", $pass), 'DENY', "plain, $name in user" );
+        is( sasl_plain($user, "$pass${c}x"), 'DENY', "plain, $name in password" );
+    }
+
+    is( sasl_login("$user\0x", $pass), 'DENY', 'login, NUL in user' );
+    is( sasl_login($user, "$pass\0x"), 'DENY', 'login, NUL in password' );
+    is_deeply( \@seen, [], 'auth plugins never see control characters' );
+
+    is( sasl_plain($user, 'pass phrase'), 'OK', 'plain, space in password' );
+    is( sasl_plain($user, "p\xc3\xa4ss"), 'OK', 'plain, UTF-8 in password' );
+    is( sasl_login($user, $pass), 'OK', 'login' );
+}
+
 # LOGIN
 
 if ($ENV{QPSMTPD_DEVELOPER} && is_interactive()) {
@@ -98,6 +119,18 @@ if ($ENV{QPSMTPD_DEVELOPER} && is_interactive()) {
   # this isn't going to work without bidirection communication to get the ticket
   #$r = Qpsmtpd::Auth::SASL($smtpd, 'cram-md5' );
   #is( return_code($r), 'OK', 'login auth' );
+}
+
+sub sasl_plain {
+    my $prekey = Qpsmtpd::Auth::e64(join "\0", '', @_);
+    return return_code( scalar Qpsmtpd::Auth::SASL($smtpd, 'plain', $prekey) );
+}
+
+sub sasl_login {
+    my ($user, $pass) = map { Qpsmtpd::Auth::e64($_) } @_;
+    local *STDIN;
+    open STDIN, '<', \"$pass\n" or die "STDIN: $!";
+    return return_code( scalar Qpsmtpd::Auth::SASL($smtpd, 'login', $user) );
 }
 
 sub is_interactive {

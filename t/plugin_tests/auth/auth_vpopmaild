@@ -1,27 +1,84 @@
 #!perl -w
 
-warn "loaded test auth_vpopmaild\n";
+use strict;
+use warnings;
+
+use IO::Socket;
+
+my $user = 'user@example.com';
 
 sub register_tests {
     my $self = shift;
-    $self->register_test("test_auth_vpopmaild");
+    $self->register_test('test_login');
+    $self->register_test('test_unsafe_credentials');
+    $self->register_test('test_login_length');
 }
 
-my @u_list = qw ( good bad none );
-my %u_data = (
-	      good => [ 'postmaster@example.com', OK, 'Good Strong Passphrase' ],
-	      bad => [ 'bad@example.com', DENY, 'not_bad_pass' ],
-	      none => [ 'none@example.com', DECLINED, '' ],
-	      );
-
-sub test_auth_vpopmaild {
+sub test_login {
     my $self = shift;
-    my ($tran, $ret, $note, $u, $r, $p, $a );
-    $tran = $self->qp->transaction;
-    for $u ( @u_list ) {
-	( $a,$r,$p ) = @{$u_data{$u}};
-	($ret, $note) = $self->auth_vpopmaild($tran,'LOGIN',$a,$p);
-	defined $note or $note='No-Message';
-	is ($ret, $r, $note);
+
+    my ($rc, $sent) = login($self, '+OK+', $user, 'Good Strong Passphrase');
+    is($rc, OK, 'accepted login');
+    is($sent, "login $user Good Strong Passphrase\n", 'login is sent once');
+
+    ($rc) = login($self, '-ERR 0.207 Invalid login', $user, 'bad');
+    is($rc, DECLINED, 'refused login');
+}
+
+sub test_unsafe_credentials {
+    my $self = shift;
+
+    my $command = 'rm_file /tmp/x';
+    my %unsafe = (
+        'newline in user'         => ["$user pass\n$command", 'any'],
+        'newline in password'     => [$user, "pass\n$command"],
+        'carriage return'         => [$user, "pass\r$command"],
+        'NUL in user'             => ["$user\0", 'pass'],
+        'space in user'           => ["$user pass", 'any'],
+        'padded user'             => [' ' x 1000 . "$user pass", $command],
+        'command past the buffer' => [$user, 'x' x 1023 . $command],
+    );
+
+    for my $case (sort keys %unsafe) {
+        my ($rc, $sent) = login($self, '+OK+', @{$unsafe{$case}});
+        is($rc, DECLINED, "$case: declined");
+        is($sent, undef, "$case: vpopmaild is not contacted");
     }
+}
+
+sub test_login_length {
+    my $self = shift;
+
+    my $longest = 'x' x (1023 - length "login $user \n");
+
+    my ($rc, $sent) = login($self, '+OK+', $user, $longest);
+    is($rc, OK, 'longest password that fits');
+    is(length $sent, 1023, 'login line fills the read buffer');
+
+    ($rc, $sent) = login($self, '+OK+', $user, "x$longest");
+    is($rc, DECLINED, 'one character longer is declined');
+    is($sent, undef, 'and vpopmaild is not contacted');
+}
+
+# Returns the plugin's return code, and what it sent to vpopmaild (undef if it
+# never connected)
+sub login {
+    my ($self, $reply, @credentials) = @_;
+
+    my $daemon;
+    no warnings 'redefine';
+    local *get_socket = sub {
+        ($daemon, my $client) =
+          IO::Socket->socketpair(AF_UNIX, SOCK_STREAM, PF_UNSPEC)
+          or die "socketpair: $!";
+        print $daemon "+OK\r\n$reply\r\n";
+        return $client;
+    };
+
+    my ($rc) =
+      $self->auth_vpopmaild($self->qp->transaction, 'login', @credentials);
+    return $rc if !$daemon;
+
+    local $/;
+    return $rc, scalar <$daemon>;
 }
