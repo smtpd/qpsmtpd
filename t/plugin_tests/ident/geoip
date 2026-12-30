@@ -13,6 +13,7 @@ sub register_tests {
     if ( !$@ ) {
         $self->register_test('test_geoip_lookup');
     }
+    $self->register_test('test_add_headers');
 }
 
 sub test_geoip_lookup {
@@ -47,6 +48,13 @@ sub test_add_headers {
         'X-GeoIP-City header added' );
     is( $self->all_headers('X-GeoIP-ASN'), 'test geoip_asn',
         'X-GeoIP-ASN header added' );
+
+    $self->connection->notes( geoip_city => "S\x{142}upsk" );
+    $self->add_headers($self->transaction);
+    is( $self->all_headers('X-GeoIP-City'), "S\xc5\x82upsk",
+        'X-GeoIP-City header is encoded as UTF-8' );
+    is( $self->connection->notes('geoip_city'), "S\x{142}upsk",
+        'geoip_city note is unchanged' );
 }
 
 sub all_headers {
