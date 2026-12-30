@@ -205,6 +205,7 @@ sub send_query {
 
         next unless $z;
         next if exists $self->{sockets}->{$z}->{$name};
+        next if length "$name.$z" > 253;    # 255 octets on the wire, RFC 1035 2.3.4
         $s = $self->{resolver}->bgsend("$name.$z", 'A');
         if (defined $s) {
             $self->{sockets}->{$z}->{$name}->{'a'} = $s;

@@ -6,21 +6,80 @@ use warnings;
 sub register_tests {
     my $self = shift;
     $self->register_test('test_send_query');
+    $self->register_test('test_send_query_name_length');
+    $self->register_test('test_lookup_start');
 }
 
 sub test_send_query {
     my $self = shift;
 
-    local $self->{uribl_zones}   = {'uribl.example.com' => {}};
-    local $self->{resolver}      = bless {}, 'FakeUriblResolver';
-    local $self->{sockets}       = {};
-    local $self->{socket_idx}    = {};
-    local $self->{socket_select} = undef;
+    local @$self{fake_dns_fields()} = fake_dns('uribl.example.com');
 
     my $max = 'a' x 63;
     is($self->send_query("$max.example.com"), 2, '63 character label is looked up');
     is($self->send_query("a$max.example.com"), 0, '64 character label is skipped');
     is($self->send_query('example.com'), 2, 'parent domain is looked up');
+}
+
+sub test_send_query_name_length {
+    my $self = shift;
+
+    my $short_zone = 'a.example';
+    my $long_zone  = 'longer.example';
+    local @$self{fake_dns_fields()} = fake_dns($short_zone, $long_zone);
+
+    my $fits_both = name_of_length(253 - length ".$long_zone");
+    is($self->send_query($fits_both), 4, '253 character query is sent');
+
+    my $fits_short = name_of_length(254 - length ".$long_zone");
+    is($self->send_query($fits_short), 2, '254 character query is skipped');
+    is($self->{resolver}{sent}[-1], "$fits_short.$short_zone",
+        'the shorter zone is still queried');
+
+    my $fits_neither = name_of_length(254 - length ".$short_zone");
+    is($self->send_query($fits_neither), 0, 'name too long for every zone');
+}
+
+sub test_lookup_start {
+    my $self = shift;
+
+    my $long_label = 'a' x 64;
+    my $long_name  = name_of_length(240);
+    my ($parent)   = $long_name =~ /^[^.]+\.(.+)/;
+
+    my %body = (
+        'over-long label' => ["http://$long_label.evil.com/", 'evil.com'],
+        'over-long IP octet' =>
+          ['http://' . '1' x 70 . '.1.1.1/ http://evil.com/', 'evil.com'],
+        'over-long name' => ["http://$long_name/", $parent],
+    );
+
+    for my $case (sort keys %body) {
+        my ($line, $expected) = @{$body{$case}};
+        local @$self{fake_dns_fields()} = fake_dns('uribl.example.com');
+
+        my $txn = Qpsmtpd::Transaction->new;
+        $txn->body_write("Subject: test\n\n$line\nhttp://later.com/\n");
+        $self->lookup_start($txn, sub { $_[0]->send_query($_[1]) });
+
+        my %sent = map { $_ => 1 } @{$self->{resolver}{sent}};
+        ok($sent{"$expected.uribl.example.com"}, "$case: next name is looked up");
+        ok($sent{'later.com.uribl.example.com'}, "$case: later link is looked up");
+        ok(!(grep { length > 253 } keys %sent), "$case: queries fit in 253 characters");
+    }
+}
+
+sub fake_dns_fields { qw(uribl_zones resolver sockets socket_idx socket_select) }
+
+sub fake_dns {
+    my %zones = map { $_ => {} } @_;
+    return (\%zones, bless({sent => []}, 'FakeUriblResolver'), {}, {}, undef);
+}
+
+sub name_of_length {
+    my $length = shift;
+    my $name   = join '.', ('a' x 49) x 3, 'example.com';
+    return 'b' x (($length - length $name) - 51) . '.' . 'c' x 49 . ".$name";
 }
 
 package FakeUriblResolver;
@@ -30,6 +89,7 @@ use IO::Socket::INET;
 sub bgsend {
     my ($self, $name) = @_;
     die "label too long\n" if grep { length > 63 } split /\./, $name;
+    push @{$self->{sent}}, $name;
     return IO::Socket::INET->new(Proto => 'udp', LocalAddr => '127.0.0.1');
 }
 
